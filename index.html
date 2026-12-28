@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Креслення</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://www.geogebra.org/apps/deployggb.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: var(--tg-theme-bg-color, #fff); color: var(--tg-theme-text-color, #222); }
+  body { display: flex; flex-direction: column; }
+  header { padding: 8px 12px; display: flex; gap: 8px; align-items: center; }
+  header .t { flex: 1; font-size: 13px; opacity: .75; }
+  button { border: 0; border-radius: 8px; padding: 8px 12px; font: inherit; cursor: pointer;
+    background: var(--tg-theme-button-color, #2481cc); color: var(--tg-theme-button-text-color, #fff); }
+  #ggb { flex: 1; min-height: 300px; }
+  #msg { padding: 24px; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <div class="t">Точки можна рухати. Інструменти — у меню зліва вгорі.</div>
+  <button id="reset" type="button">Скинути</button>
+</header>
+<div id="ggb"></div>
+<div id="msg" hidden></div>
+<script>
+(function () {
+  "use strict";
+  var tg = window.Telegram && window.Telegram.WebApp;
+  if (tg) { tg.ready(); tg.expand(); }
+
+  // Команди креслення приходять у посиланні: ?f=<base64url(JSON-масив рядків)>.
+  // Сторінка лише передає їх у GeoGebra — жодного виконання JavaScript з посилання.
+  var BLOCKED = /execute|script|javascript|http|button|inputbox|checkbox|setvalue|delete|parsetonumber|uploaded|zip|<|>/i;
+
+  function decode(s) {
+    s = s.replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4) s += "=";
+    var bin = atob(s), bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return JSON.parse(new TextDecoder().decode(bytes));
+  }
+
+  function showMsg(text) {
+    var m = document.getElementById("msg");
+    m.textContent = text; m.hidden = false;
+  }
+
+  var commands = [];
+  try {
+    var f = new URLSearchParams(location.search).get("f");
+    if (f) commands = decode(f);
+    if (!Array.isArray(commands)) commands = [];
+    commands = commands.filter(function (c) {
+      return typeof c === "string" && c.length <= 300 && !BLOCKED.test(c);
+    }).slice(0, 60);
+  } catch (e) {
+    commands = [];
+  }
+
+  function fit(api) {
+    var names = api.getAllObjectNames("point"), xs = [], ys = [];
+    names.forEach(function (n) {
+      var x = api.getXcoord(n), y = api.getYcoord(n);
+      if (isFinite(x) && isFinite(y)) { xs.push(x); ys.push(y); }
+    });
+    if (!xs.length) return;
+    var minX = Math.min.apply(null, xs), maxX = Math.max.apply(null, xs);
+    var minY = Math.min.apply(null, ys), maxY = Math.max.apply(null, ys);
+    var pad = Math.max(maxX - minX, maxY - minY, 2) * 0.2;
+    api.evalCommand("ZoomIn(" + [minX - pad, minY - pad, maxX + pad, maxY + pad].join(",") + ")");
+  }
+
+  function build(api) {
+    api.newConstruction();
+    api.setAxesVisible(false, false);
+    api.setGridVisible(false);
+    commands.forEach(function (c) {
+      c = c.replace(/\b(Sqrt|Sin|Cos|Tan)\(/g, function (m) { return m.toLowerCase(); });
+      var ok = false;
+      try { ok = api.evalCommand(c); } catch (e) { ok = false; }
+      if (!ok) console.warn("GGB command failed:", c);
+    });
+    api.getAllObjectNames().forEach(function (n) {
+      // Кут, побудований «не в той бік» (> 180°), перебудовуємо як внутрішній.
+      if (api.getObjectType(n) === "angle" && api.getValue(n) > Math.PI + 1e-9) {
+        var def = api.getCommandString(n, false);
+        var m = /^Angle\(\s*([^,]+),\s*([^,]+),\s*([^,)]+)\s*\)$/.exec(def);
+        if (m) {
+          var cap = api.getCaption(n, false);
+          api.evalCommand(n + " = Angle(" + m[3] + ", " + m[2] + ", " + m[1] + ")");
+          if (cap) api.setCaption(n, cap);
+        }
+      }
+      // Підписані об'єкти показуємо з підписом (8 см, 60°, ?).
+      if (api.getCaption(n, false)) {
+        api.setLabelStyle(n, 3);
+        api.setLabelVisible(n, true);
+      }
+    });
+    fit(api);
+  }
+
+  if (!commands.length) {
+    showMsg("Для цієї задачі креслення немає. Спробуй намалювати фігуру сам — це теж корисно!");
+  }
+
+  var el = document.getElementById("ggb");
+  var applet = new GGBApplet({
+    appName: "geometry",
+    language: "uk",
+    width: el.clientWidth || window.innerWidth,
+    height: el.clientHeight || window.innerHeight - 50,
+    showToolBar: true,
+    showMenuBar: false,
+    showAlgebraInput: false,
+    showResetIcon: false,
+    enableShiftDragZoom: true,
+    enableRightClick: false,
+    errorDialogsActive: false,
+    showZoomButtons: true,
+    scaleContainerClass: "",
+    appletOnLoad: function (api) {
+      window.ggbApi = api;
+      build(api);
+    }
+  }, true);
+  applet.inject("ggb");
+
+  document.getElementById("reset").addEventListener("click", function () {
+    if (window.ggbApi) build(window.ggbApi);
+  });
+})();
+</script>
+</body>
+</html>
